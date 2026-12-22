@@ -1,8 +1,7 @@
-import sqlite3
-import time
 import os
-import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import time
+import sqlite3
+import requests
 from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
@@ -53,10 +52,12 @@ def add_coins(uid, amount):
     db.commit()
 
 def is_member(uid):
-    import requests
     try:
-        r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember",
-                         params={"chat_id": get_setting("channel"), "user_id": uid}, timeout=10).json()
+        r = requests.get(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember",
+            params={"chat_id": get_setting("channel"), "user_id": uid},
+            timeout=10
+        ).json()
         return r.get("result", {}).get("status") in ["member", "administrator", "creator"]
     except Exception:
         return False
@@ -111,8 +112,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     referrer = ref
             except Exception:
                 pass
-        c.execute("INSERT INTO users (user_id, username, first_name, coins, referrer_id, joined_at) VALUES (?,?,?,?,?,?)",
-                  (uid, username, first_name, WELCOME_COINS, referrer, int(time.time())))
+        c.execute(
+            "INSERT INTO users (user_id, username, first_name, coins, referrer_id, joined_at) VALUES (?,?,?,?,?,?)",
+            (uid, username, first_name, WELCOME_COINS, referrer, int(time.time()))
+        )
         db.commit()
         if referrer:
             ref_user = get_user(referrer)
@@ -190,24 +193,18 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif uid == ADMIN_ID:
         if text == "📊 آمار کل":
-            c.execute("SELECT COUNT(*) FROM users")
-            total = c.fetchone()[0]
-            c.execute("SELECT COALESCE(SUM(coins),0) FROM users")
-            total_coins = c.fetchone()[0]
-            c.execute("SELECT COUNT(*) FROM users WHERE banned=1")
-            banned = c.fetchone()[0]
-            c.execute("SELECT COUNT(*) FROM users WHERE referrer_id>0")
-            refs = c.fetchone()[0]
-            c.execute("SELECT COUNT(*) FROM users WHERE self_until>?", (int(time.time()),))
-            active_self = c.fetchone()[0]
+            total = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            total_coins = c.execute("SELECT COALESCE(SUM(coins),0) FROM users").fetchone()[0]
+            banned = c.execute("SELECT COUNT(*) FROM users WHERE banned=1").fetchone()[0]
+            refs = c.execute("SELECT COUNT(*) FROM users WHERE referrer_id>0").fetchone()[0]
+            active_self = c.execute("SELECT COUNT(*) FROM users WHERE self_until>?", (int(time.time()),)).fetchone()[0]
             await update.message.reply_text(
                 f"📊 آمار کل ربات:\n\n👥 کاربران: <b>{total}</b>\n💰 مجموع سکه‌ها: <b>{total_coins}</b>\n🚫 مسدود: <b>{banned}</b>\n🔗 رفرال‌ها: <b>{refs}</b>\n🆓 سلف فعال: <b>{active_self}</b>",
                 parse_mode="HTML"
             )
 
         elif text == "👥 لیست کاربران":
-            c.execute("SELECT user_id, first_name, coins, self_until, banned FROM users ORDER BY coins DESC LIMIT 50")
-            rows = c.fetchall()
+            rows = c.execute("SELECT user_id, first_name, coins, self_until, banned FROM users ORDER BY coins DESC LIMIT 50").fetchall()
             if not rows:
                 await update.message.reply_text("هیچ کاربری وجود نداره.")
                 return
@@ -275,9 +272,9 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["admin_step"] = None
 
             elif step == "broadcast":
-                c.execute("SELECT user_id FROM users WHERE banned=0")
+                rows = c.execute("SELECT user_id FROM users WHERE banned=0").fetchall()
                 sent = 0
-                for row in c.fetchall():
+                for row in rows:
                     try:
                         await context.bot.send_message(row[0], text, parse_mode="HTML")
                         sent += 1
@@ -311,25 +308,28 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await query.edit_message_text("❌ هنوز عضو کانال نشدید!")
 
-# ===== وب‌سرور برای Render =====
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"Bot is running!")
-
-def run_server():
-    port = int(os.environ.get("PORT", 8080))
-    server = HTTPServer(('0.0.0.0', port), Handler)
-    server.serve_forever()
-
 def main():
-    threading.Thread(target=run_server, daemon=True).start()
+    port = int(os.environ.get("PORT", 8080))
+    webhook_url = os.environ.get("WEBHOOK_URL", "").rstrip("/")
+
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
     app.add_handler(CallbackQueryHandler(callback_handler))
-    app.run_polling()
+
+    if webhook_url:
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=port,
+            url_path="webhook",
+            webhook_url=f"{webhook_url}/webhook",
+            drop_pending_updates=True
+        )
+    else:
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
